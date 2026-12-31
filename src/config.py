@@ -14,8 +14,8 @@ PROCESSED_DIR = DATA_DIR / "processed"
 OUTPUT_DIR = BASE_DIR / "output"
 
 # Model execution anchors
-CALIBRATION_END_DATE = pd.Timestamp("2026-10-31")
-FORECAST_START_MONTH = "2026-11"
+CALIBRATION_END_DATE = None
+FORECAST_START_MONTH = None
 FORECAST_HORIZON_MONTHS = 12
 
 # Standard percentile outputs matching tournament schema

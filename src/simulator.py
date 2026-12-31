@@ -11,6 +11,7 @@ import pandas as pd
 
 from config import (
     CALIBRATION_END_DATE,
+    FORECAST_START_MONTH,
     FORECAST_HORIZON_MONTHS,
     N_SIMULATIONS,
     BLOCK_SIZE_DAYS,
@@ -42,17 +43,16 @@ def extract_historical_blocks(df: pd.DataFrame, block_size: int = BLOCK_SIZE_DAY
     return np.array(blocks), np.array(regimes)
 
 
-def get_macro_conditioning_schedule() -> dict[str, int]:
+def get_macro_conditioning_schedule(start_month: str) -> dict[str, int]:
     """
     Generates the deterministic macro liquidity schedule via macro_schedule.py.
     """
     from macro_schedule import build_macro_schedule
     schedule_df = build_macro_schedule(
-        start_month="2026-11",
-        horizon_months=FORECAST_HORIZON_MONTHS
+        start_month=start_month,
+        horizon_months=FORECAST_HORIZON_MONTHS,
     )
-    lookup = dict(zip(schedule_df["month"], schedule_df["liquidity_regime"]))
-    return lookup
+    return dict(zip(schedule_df["month"], schedule_df["liquidity_regime"]))
 
 
 def compute_regime_weights(regimes: np.ndarray, target_regime: int) -> np.ndarray:
@@ -75,30 +75,37 @@ def compute_regime_weights(regimes: np.ndarray, target_regime: int) -> np.ndarra
 
 def run_whitelightning_simulation(df: pd.DataFrame) -> pd.DataFrame:
     """
-    Simulates forward price paths from 2026-11-01 through 2027-10-31
+    Simulates forward price paths starting from the month after the anchor date
     using dynamic, month-by-month macro liquidity conditioning.
     """
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    blocks, regimes = extract_historical_blocks(df, BLOCK_SIZE_DAYS)
 
-    # Establish simulation anchor: Last closing price on October 31, 2026
-    anchor_price = df[df["date"] <= CALIBRATION_END_DATE]["price"].iloc[-1]
-    print(f"[*] Simulation Anchor Price ({CALIBRATION_END_DATE.strftime('%Y-%m-%d')}): ${anchor_price:,.2f}")
+    # Resolve dynamic anchor date from the latest row in df if not locked in config.py
+    anchor_date = CALIBRATION_END_DATE if CALIBRATION_END_DATE is not None else df["date"].max()
+    calib_slice = df[df["date"] <= anchor_date]
+    anchor_price = calib_slice["price"].iloc[-1]
+    actual_anchor_date = calib_slice["date"].iloc[-1]
+    print(f"[*] Simulation Anchor Price ({actual_anchor_date.strftime('%Y-%m-%d')}): ${anchor_price:,.2f}")
 
-    # Load macro regime schedule lookup
-    macro_schedule = get_macro_conditioning_schedule()
+    # Default forecast start to the 1st of the next calendar month
+    if FORECAST_START_MONTH is not None:
+        start_sim = pd.Timestamp(f"{FORECAST_START_MONTH}-01")
+    else:
+        start_sim = (actual_anchor_date + pd.offsets.MonthBegin(1)).normalize()
 
-    # Precompute probability weights for all three possible regimes
+    start_month_str = start_sim.strftime("%Y-%m")
+    print(f"[*] Forecast Horizon Start: {start_month_str} ({FORECAST_HORIZON_MONTHS} months)")
+
+    blocks, regimes = extract_historical_blocks(calib_slice, BLOCK_SIZE_DAYS)
+    macro_schedule = get_macro_conditioning_schedule(start_month_str)
+
     weight_cache = {
         1: compute_regime_weights(regimes, 1),
         0: compute_regime_weights(regimes, 0),
         -1: compute_regime_weights(regimes, -1),
     }
 
-    start_sim = pd.Timestamp("2026-11-01")
     months = pd.date_range(start_sim, periods=FORECAST_HORIZON_MONTHS, freq="MS").strftime("%Y-%m").tolist()
-
-    # Matrix tracking each simulation's current price across transitions
     current_prices = np.full(N_SIMULATIONS, anchor_price)
     forecast_records = []
 
