@@ -24,7 +24,7 @@ def main():
     modeled_df = compute_liquidity_impulse(unified_df, window=60)
 
     # 3. Execute Conditioned Moving-Block Bootstrap
-    print("\n[*] Running 2,000-path Liquidity-Conditioned Block Bootstrap...")
+    print("\n[*] Running multi-path Liquidity-Conditioned Block Bootstrap...")
     forecast_df = run_whitelightning_simulation(modeled_df)
 
     # 4. Display Formatted Tournament Table
