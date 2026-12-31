@@ -51,7 +51,6 @@ def fetch_deribit_daily_tail(start_date: pd.Timestamp, force_refresh: bool = Fal
     while chunk_start <= now_utc:
         chunk_end = min(chunk_start + pd.Timedelta(days=365), now_utc)
         start_ms = int(chunk_start.tz_localize("UTC").timestamp() * 1000)
-        # Include full end day
         end_ms = int((chunk_end + pd.Timedelta(days=1)).tz_localize("UTC").timestamp() * 1000)
 
         params = {
@@ -116,7 +115,6 @@ def fetch_btc_daily_prices(force_refresh: bool = False) -> pd.DataFrame:
     df["price"] = pd.to_numeric(df["PriceUSD"], errors="coerce")
     df = df[["date", "price"]].dropna().sort_values("date").reset_index(drop=True)
 
-    # Prepend New Liberty Standard (2009-2010) benchmarks
     nls_records = [
         {"date": pd.Timestamp("2009-10-05"), "price": 0.00099},
         {"date": pd.Timestamp("2009-10-12"), "price": 0.00100},
@@ -127,7 +125,6 @@ def fetch_btc_daily_prices(force_refresh: bool = False) -> pd.DataFrame:
     min_date = df["date"].min()
     max_cm_date = df["date"].max()
 
-    # Stitch live daily closes after the last CoinMetrics date
     tail_df = fetch_deribit_daily_tail(
         start_date=max_cm_date + pd.Timedelta(days=1),
         force_refresh=force_refresh,
@@ -144,7 +141,6 @@ def fetch_btc_daily_prices(force_refresh: bool = False) -> pd.DataFrame:
     )
     combined = combined.set_index("date").resample("D").interpolate(method="time").reset_index()
 
-    # Cap at CALIBRATION_END_DATE only if explicitly locked in config.py
     if CALIBRATION_END_DATE is not None:
         combined = combined[combined["date"] <= CALIBRATION_END_DATE].reset_index(drop=True)
 
@@ -201,3 +197,42 @@ def build_unified_dataset(force_refresh: bool = False) -> pd.DataFrame:
     ensure_directories()
     print("[*] Ingesting continuous daily price series...")
     price_df = fetch_btc_daily_prices(force_refresh=force_refresh)
+
+    print("[*] Ingesting Fed Net Liquidity components...")
+    walcl = fetch_fred_series("WALCL", force_refresh=force_refresh)
+    wtregen = fetch_fred_series("WTREGEN", force_refresh=force_refresh)
+    rrpontsyd = fetch_fred_series("RRPONTSYD", force_refresh=force_refresh)
+
+    if not walcl.empty and not wtregen.empty and not rrpontsyd.empty:
+        liq_df = pd.DataFrame({"date": price_df["date"]})
+        liq_df = (
+            liq_df.merge(walcl, on="date", how="left")
+            .merge(wtregen, on="date", how="left")
+            .merge(rrpontsyd, on="date", how="left")
+        )
+        liq_df = liq_df.sort_values("date").ffill().bfill()
+
+        walcl_bn = liq_df["WALCL"] / 1000.0
+        tga_bn = np.where(liq_df["WTREGEN"].median() > 10000, liq_df["WTREGEN"] / 1000.0, liq_df["WTREGEN"])
+        rrp_bn = liq_df["RRPONTSYD"].fillna(0.0)
+
+        liq_df["net_liquidity"] = walcl_bn - tga_bn - rrp_bn
+    else:
+        liq_df = pd.DataFrame({"date": price_df["date"]})
+        liq_df["net_liquidity"] = 6000.0  # Normalized $6.0T baseline in Billions
+
+    unified = price_df.merge(liq_df[["date", "net_liquidity"]], on="date", how="left")
+    unified["net_liquidity"] = unified["net_liquidity"].interpolate(method="linear")
+
+    out_path = PROCESSED_DIR / "btc_macro_unified.csv"
+    unified.to_csv(out_path, index=False)
+    max_date_str = unified["date"].max().strftime("%Y-%m-%d")
+    print(f"[✓] Unified dataset saved: {out_path} ({len(unified):,} records up through {max_date_str})")
+    return unified
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Refresh BTC and Fed Net Liquidity data for WhiteLightning.")
+    parser.add_argument("--refresh", action="store_true", help="Force re-download of BTC and FRED CSVs.")
+    args = parser.parse_args()
+    build_unified_dataset(force_refresh=args.refresh)
